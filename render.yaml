@@ -1,0 +1,19 @@
+# Render Blueprint: one web service in Singapore. The database is on Neon (not here).
+# In Render: New → Blueprint → pick this repo, then paste the Neon link into DATABASE_URL.
+services:
+  - type: web
+    name: unienabler-api
+    runtime: python
+    region: singapore
+    plan: starter            # paid (~US$7/month): never sleeps. Use "free" to try it out first.
+    buildCommand: pip install -r requirements.txt
+    preDeployCommand: python manage.py migrate --noinput   # only adds changes; never wipes data
+    startCommand: gunicorn config.wsgi --bind 0.0.0.0:$PORT --workers 2
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false          # paste the Neon "pooled" connection string in the Render dashboard

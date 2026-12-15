@@ -1,0 +1,62 @@
+# UniEnabler API (Django)
+
+The backend for the UniEnabler 2.0 app. It replaces the Node API in the app repo's `apps/api`, with **the same endpoints and JSON**, so the app's `api.ts` doesn't change.
+
+Prototype only: **no login yet, fake data only.**
+
+## Run it on your computer
+
+You need **Python 3.12+**.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python manage.py migrate
+.venv\Scripts\python manage.py seed_sample
+.venv\Scripts\python manage.py runserver 127.0.0.1:3001
+```
+
+- API: http://127.0.0.1:3001/api/health
+- **Try every endpoint in the browser:** http://127.0.0.1:3001/api/docs
+- Admin (your computer only): http://127.0.0.1:3001/admin. Make a login first with `manage.py createsuperuser`.
+- Start again from empty: delete `db.sqlite3`, then `migrate` again.
+- Tests: `.venv\Scripts\python -m pytest`
+
+## Endpoints
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/health` | `{ "ok": true }` |
+| `GET` | `/api/activities` | All tasks with `priorityScore`. `?order=priority`, `demand` or `chronological` (default) |
+| `POST` | `/api/activities` | Add a task. Gives `{ "item": … }` (201) |
+| `PATCH` | `/api/activities/:id` | Body `{ "completed": true }` |
+| `DELETE` | `/api/activities/:id` | `{ "deleted": true }` |
+| `GET` | `/api/phrases` | The 9 Talk phrase cards |
+
+Errors are always `{ "error": "a plain message" }` with 400, 404, 413 or 500. Task fields and rules are the same as before: see `apps/api/README.md` in the app repo.
+
+Coming next: `X-Device-Id` (each phone sees only its own tasks), `POST /api/plan` and `POST /api/plan/adopt`.
+
+## Where things are
+
+```
+config/settings.py      settings (local SQLite, or Neon Postgres online)
+core/models.py          Activity (task) and Phrase
+core/activities.py      priority, checks, JSON shape, sorting
+core/api.py             the endpoints
+core/migrations/        database changes; 0002 adds the phrase cards
+tests/test_api.py       tests
+render.yaml             Render hosting setup
+```
+
+## Online: Render + Neon
+
+1. **Neon:** create a free project in the Singapore region (`ap-southeast-1`), and copy the **pooled** connection string.
+2. **Render:** New → Blueprint → pick this repo. Paste the Neon string into `DATABASE_URL`.
+3. Each push to `main` redeploys. `migrate` runs before each deploy.
+
+**Data never resets:**
+- Online data lives in Neon, never on Render's disk. The settings refuse to start on Render without `DATABASE_URL`.
+- Database changes only happen through migrations. Nothing deletes or rebuilds the database.
+- `seed_sample` refuses to run online.
+- Before a demo, take a backup from your computer: `pg_dump "<neon link>" > backup.sql`.
