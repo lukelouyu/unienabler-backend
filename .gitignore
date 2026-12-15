@@ -5,3 +5,6 @@ db.sqlite3
 .env
 .pytest_cache/
 staticfiles/
+.neon
+.env.local
+.env.local
