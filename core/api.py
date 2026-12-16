@@ -84,9 +84,39 @@ def health(request):
 
 
 # ----- Tasks -----
-@api.get("/activities", summary="All tasks, with their priorityScore")
+MAX_TASKS_PER_PHONE = 500  # keeps one phone from filling the free database
+
+# JSON field -> database column, for the fields a student can set or change.
+EDITABLE = {
+    "name": "name", "date": "date", "startTime": "start_time", "endTime": "end_time", "demand": "demand",
+    "importance": "importance", "urgency": "urgency", "commitment": "commitment",
+    "durationMin": "duration_min", "energy": "energy", "sensory": "sensory",
+}
+# Changing one of these makes an adopted plan's times out of date.
+SCHEDULE_FIELDS = {"date", "startTime", "endTime", "durationMin"}
+
+
+def _day_param(value, name):
+    if value is None:
+        return None
+    day = plans.parse_date(value)
+    if day is None:
+        raise HttpError(400, f"{name} must be a real YYYY-MM-DD date")
+    return day
+
+
+@api.get("/activities", summary="This phone's tasks, with their priorityScore. Optional ?from= and ?to= dates")
 def list_activities(request, order: str = "chronological"):
-    items = [to_json(a) for a in my_tasks(request)]
+    tasks = my_tasks(request)
+    first = _day_param(request.GET.get("from"), "from")
+    last = _day_param(request.GET.get("to"), "to")
+    if first and last and last < first:
+        return error(400, "to must be on or after from")
+    if first:
+        tasks = tasks.filter(date__gte=first)
+    if last:
+        tasks = tasks.filter(date__lte=last)
+    items = [to_json(a) for a in tasks]
     return JsonResponse({"items": sort_items(items, order)})
 
 
@@ -97,32 +127,42 @@ def create_activity(request):
     problem = validate_activity(data)
     if problem:
         return error(400, problem)
-    a = Activity.objects.create(
-        device_id=device,
-        name=data["name"].strip(),
-        date=data["date"],
-        start_time=data["startTime"],
-        end_time=data["endTime"],
-        demand=data["demand"],
-        importance=data.get("importance"),
-        urgency=data.get("urgency"),
-        commitment=data.get("commitment"),
-        duration_min=data.get("durationMin"),
-        energy=data.get("energy"),
-        sensory=data.get("sensory"),
-    )
+    if Activity.objects.filter(device_id=device).count() >= MAX_TASKS_PER_PHONE:
+        return error(400, f"You have {MAX_TASKS_PER_PHONE} tasks, the most allowed. Delete some old ones first.")
+    a = Activity(device_id=device, completed=False)
+    for key, column in EDITABLE.items():
+        setattr(a, column, data.get(key))
+    a.name = data["name"].strip()
+    a.save()
     a.refresh_from_db()  # turn the text date and times into real ones
     return JsonResponse({"item": to_json(a)}, status=201)
 
 
-@api.patch("/activities/{activity_id}", summary="Mark a task done or not done")
+@api.patch("/activities/{activity_id}", summary="Change a task: mark it done, or edit any of its fields")
 def update_activity(request, activity_id: str):
     data = read_json(request)
-    if not isinstance(data.get("completed"), bool):
+    if "completed" in data and not isinstance(data["completed"], bool):
         return error(400, "completed must be true or false")
+    unknown = [k for k in data if k != "completed" and k not in EDITABLE]
+    if unknown:
+        return error(400, f"Unknown field: {unknown[0]}")
+    if not data:
+        return error(400, "Nothing to change")
     a = find_activity(request, activity_id)
-    a.completed = data["completed"]
-    a.save(update_fields=["completed", "updated_at"])
+    edits = {k: v for k, v in data.items() if k in EDITABLE}
+    if edits:
+        current = {k: v for k, v in to_json(a).items() if k in EDITABLE}
+        problem = validate_activity({**current, **edits})
+        if problem:
+            return error(400, problem)
+        for key, value in edits.items():
+            setattr(a, EDITABLE[key], value.strip() if key == "name" else value)
+        if SCHEDULE_FIELDS & edits.keys():
+            a.planned_start = a.planned_end = None  # make a new plan for the new times
+    if "completed" in data:
+        a.completed = data["completed"]
+    a.save()
+    a.refresh_from_db()
     return JsonResponse({"item": to_json(a)})
 
 

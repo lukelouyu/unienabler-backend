@@ -1,0 +1,39 @@
+name: Database backup
+# A copy of the Neon database every Monday at 03:00 Singapore time, and whenever you press
+# "Run workflow" (Actions → Database backup), e.g. before a demo.
+# Each copy is kept for 30 days under the run's "Artifacts". Only people with access to this
+# private repo can download it.
+#
+# Needs one repository secret: NEON_DATABASE_URL = the DATABASE_URL_UNPOOLED value from .env.local
+# (Settings → Secrets and variables → Actions → New repository secret).
+on:
+  schedule:
+    - cron: '0 19 * * 0'   # Sunday 19:00 UTC = Monday 03:00 SGT
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the secret is set
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [ -z "$NEON_DATABASE_URL" ]; then
+            echo "::error::Add the NEON_DATABASE_URL secret first (see the top of this file)."
+            exit 1
+          fi
+      - name: Dump the database
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          mkdir backup
+          # pg_dump 18 can read older Postgres versions too.
+          docker run --rm -e NEON_DATABASE_URL -v "$PWD/backup:/backup" postgres:18 \
+            sh -c 'pg_dump "$NEON_DATABASE_URL" --no-owner --no-privileges --format=custom --file=/backup/unienabler.dump'
+          ls -l backup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unienabler-db-${{ github.run_number }}
+          path: backup/unienabler.dump
+          retention-days: 30

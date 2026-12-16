@@ -39,6 +39,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
+    "core.middleware.RateLimitMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -91,6 +92,10 @@ STATIC_URL = "static/"
 # The API: no trailing slashes (/api/activities, like the Node API), and bodies up to 32 KB.
 APPEND_SLASH = False
 DATA_UPLOAD_MAX_MEMORY_SIZE = 32768
+
+# Rate limits per IP address, per minute (core.middleware.RateLimitMiddleware). 0 switches a limit off.
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "120"))
+RATE_LIMIT_WRITES_PER_MINUTE = int(os.environ.get("RATE_LIMIT_WRITES_PER_MINUTE", "30"))
 
 # The phone app sends no cookies, so any origin may call the API.
 CORS_ALLOW_ALL_ORIGINS = True

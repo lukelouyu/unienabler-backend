@@ -27,9 +27,9 @@ python -m venv .venv
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/api/health` | `{ "ok": true }` |
-| `GET` | `/api/activities` | All tasks with `priorityScore`. `?order=priority`, `demand` or `chronological` (default) |
+| `GET` | `/api/activities` | This phone's tasks with `priorityScore`. `?order=priority`, `demand` or `chronological` (default). Optional `?from=YYYY-MM-DD&to=YYYY-MM-DD` |
 | `POST` | `/api/activities` | Add a task. Gives `{ "item": … }` (201) |
-| `PATCH` | `/api/activities/:id` | Body `{ "completed": true }` |
+| `PATCH` | `/api/activities/:id` | Change a task: any of its fields (e.g. `{ "name": "…", "durationMin": 30 }`) and/or `completed`. Same checks as adding. Changing the date, times or duration clears an adopted plan's times |
 | `DELETE` | `/api/activities/:id` | `{ "deleted": true }` |
 | `GET` | `/api/phrases` | The 9 Talk phrase cards |
 
@@ -47,7 +47,7 @@ Errors are always `{ "error": "a plain message" }` with 400, 404, 413 or 500. Ta
 The planner (`core/planner.py`) is a port of the app's `scheduler.ts`. `tests/test_planner_parity.py` checks both give the same plan for 301 days. If `scheduler.ts` changes, change `planner.py` the same way, then regenerate the cases:
 
 ```powershell
-node tools/make_parity_cases.mjs "..\mobile\apps\mobile\src\scheduler.ts"
+node tools/make_parity_cases.mjs "..\UniEnable-Duplicate\apps\mobile\src\scheduler.ts"
 ```
 
 ## Where things are
@@ -60,7 +60,8 @@ core/api.py             the endpoints
 core/planner.py         the Plan my day planner (port of scheduler.ts)
 core/plans.py           turns tasks into a plan, and checks "Use this plan"
 core/migrations/        database changes; 0002 adds the phrase cards
-tests/test_api.py       tests
+tests/                  tests (test_planner_parity.py compares with the app's planner)
+.github/workflows/      tests on every push; weekly database backup
 render.yaml             Render hosting setup
 ```
 
@@ -74,4 +75,22 @@ render.yaml             Render hosting setup
 - Online data lives in Neon, never on Render's disk. The settings refuse to start on Render without `DATABASE_URL`.
 - Database changes only happen through migrations. Nothing deletes or rebuilds the database.
 - `seed_sample` refuses to run online.
-- Before a demo, take a backup from your computer: `pg_dump "<neon link>" > backup.sql`.
+- Neon can also restore the database to an earlier moment (about the last day on the free plan).
+
+## Backups
+
+`.github/workflows/backup.yml` copies the database **every Monday at 03:00** and keeps each copy for 30 days. Before a demo, run it by hand: **Actions → Database backup → Run workflow**. The copy is under the run's **Artifacts**.
+
+One-time setup: add the repository secret **`NEON_DATABASE_URL`** (Settings → Secrets and variables → Actions), set to the `DATABASE_URL_UNPOOLED` value from `.env.local`.
+
+To restore a copy into a database (this replaces its tables):
+
+```powershell
+pg_restore --clean --if-exists --no-owner -d "<database link>" unienabler.dump
+```
+
+## Limits
+
+- **Rate limit:** 120 API requests a minute per IP address, of which 30 can be changes (add, edit, delete, plan). Over that gives `429`. Change them with the `RATE_LIMIT_PER_MINUTE` and `RATE_LIMIT_WRITES_PER_MINUTE` settings on Render (`0` switches one off). Each server worker counts on its own, so this stops runaway loops, not determined attackers.
+- **Tasks:** at most 500 per phone.
+- **Errors:** every unexpected error is logged with its full details in Render's **Logs**. The app only sees `{ "error": "Unexpected server error" }`.
