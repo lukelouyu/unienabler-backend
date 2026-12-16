@@ -8,12 +8,15 @@ import re
 import uuid
 
 from django.core.exceptions import RequestDataTooBig
+from django.db import transaction
 from django.http import JsonResponse
 from ninja import NinjaAPI
 from ninja.errors import HttpError
 
+from . import plans
 from .activities import sort_items, to_json, validate_activity
 from .models import Activity, Phrase
+from .planner import minute
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +130,50 @@ def update_activity(request, activity_id: str):
 def delete_activity(request, activity_id: str):
     find_activity(request, activity_id).delete()
     return JsonResponse({"deleted": True})
+
+
+# ----- Plan my day -----
+def _plan_inputs(request, data):
+    """Checks the body shared by /plan and /plan/adopt. Gives (tasks for that day, day, budget, now)."""
+    day = plans.parse_date(data.get("date"))
+    if day is None:
+        raise HttpError(400, "Date must be a real YYYY-MM-DD date")
+    budget, problem = plans.energy_budget(data)
+    if problem:
+        raise HttpError(400, problem)
+    now = plans.now_minutes(day)
+    if now is None:
+        raise HttpError(400, "That day has passed. Choose today or a later day.")
+    tasks = list(my_tasks(request).filter(date=day).order_by("start_time", "id"))
+    return tasks, day, budget, now
+
+
+@api.post("/plan", summary="Plan my day: a suggested order with a reason for each task. Nothing is saved")
+def plan_day(request):
+    data = read_json(request)
+    tasks, day, budget, now = _plan_inputs(request, data)
+    return JsonResponse(plans.make_plan(tasks, day, budget, now))
+
+
+@api.post("/plan/adopt", summary="Use this plan: saves the plan's times onto the tasks")
+def adopt_plan(request):
+    data = read_json(request)
+    tasks, day, budget, now = _plan_inputs(request, data)
+    sent, problem = plans.sent_items(data)
+    if problem:
+        return error(400, problem)
+    if any(minute(start) < now for _, start, _ in sent):
+        return error(409, "A start time in this plan has passed. Please make a new plan.")
+    fresh = plans.make_plan(tasks, day, budget, now)
+    if sorted(sent) != sorted((i["id"], i["start"], i["end"]) for i in fresh["items"]):
+        return error(409, "Your tasks changed since this plan was made. Please make a new plan.")
+    times = {task_id: (start, end) for task_id, start, end in sent}
+    with transaction.atomic():
+        for a in tasks:
+            a.planned_start, a.planned_end = times.get(str(a.id), (None, None))
+            a.save(update_fields=["planned_start", "planned_end", "updated_at"])
+    day_tasks = my_tasks(request).filter(date=day)
+    return JsonResponse({"items": sort_items([to_json(a) for a in day_tasks])})
 
 
 # ----- Talk -----

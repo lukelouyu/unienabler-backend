@@ -29,6 +29,9 @@ class Activity(models.Model):
     energy = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)   # "Effort" on screen
     sensory = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)  # "Busy-ness" on screen
     completed = models.BooleanField(default=False)
+    # Set by "Use this plan" (POST /api/plan/adopt). startTime/endTime stay the task's window.
+    planned_start = models.TimeField(null=True, blank=True)
+    planned_end = models.TimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

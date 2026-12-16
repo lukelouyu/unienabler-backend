@@ -37,7 +37,18 @@ Errors are always `{ "error": "a plain message" }` with 400, 404, 413 or 500. Ta
 
 **Every task request sends `X-Device-Id`:** the phone's random ID, 8–64 letters, numbers or dashes. Each phone only sees and changes its own tasks; another phone's task gives 404. Without the header, task endpoints give 400. `/api/phrases` and `/api/health` don't need it.
 
-Coming next: `POST /api/plan` and `POST /api/plan/adopt`.
+### Plan my day
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/api/plan` | Body `{ "date": "2026-12-17", "preferences": { "energyBudget": 15 } }`. Gives the suggested times with a `reason` for each, the tasks that don't fit and why, and the focus rounds. **Nothing is saved** |
+| `POST` | `/api/plan/adopt` | "Use this plan". Body: the same `date` and `preferences`, plus the plan's `items` (`id`, `start`, `end`). Saves `plannedStart`/`plannedEnd` onto the tasks. **409** if a start time has passed or the tasks changed since the plan was made |
+
+The planner (`core/planner.py`) is a port of the app's `scheduler.ts`. `tests/test_planner_parity.py` checks both give the same plan for 301 days. If `scheduler.ts` changes, change `planner.py` the same way, then regenerate the cases:
+
+```powershell
+node tools/make_parity_cases.mjs "..\mobile\apps\mobile\src\scheduler.ts"
+```
 
 ## Where things are
 
@@ -46,6 +57,8 @@ config/settings.py      settings (local SQLite, or Neon Postgres online)
 core/models.py          Activity (task) and Phrase
 core/activities.py      priority, checks, JSON shape, sorting
 core/api.py             the endpoints
+core/planner.py         the Plan my day planner (port of scheduler.ts)
+core/plans.py           turns tasks into a plan, and checks "Use this plan"
 core/migrations/        database changes; 0002 adds the phrase cards
 tests/test_api.py       tests
 render.yaml             Render hosting setup

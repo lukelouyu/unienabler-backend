@@ -85,6 +85,9 @@ def to_json(a):
         value = getattr(a, attr)
         if value is not None:
             item[key] = value
+    if a.planned_start is not None:  # only after "Use this plan"
+        item["plannedStart"] = a.planned_start.strftime("%H:%M")
+        item["plannedEnd"] = a.planned_end.strftime("%H:%M")
     item["priorityScore"] = priority_score(a.importance, a.urgency, a.commitment)
     return item
 
