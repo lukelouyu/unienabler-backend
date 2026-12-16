@@ -15,6 +15,8 @@ class Activity(models.Model):
         HIGH = "HIGH"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # The phone that made this task (the X-Device-Id header). Each phone only sees its own tasks.
+    device_id = models.CharField(max_length=64, db_index=True, default="")
     name = models.CharField(max_length=120)
     date = models.DateField()
     start_time = models.TimeField()

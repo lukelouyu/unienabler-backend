@@ -115,6 +115,31 @@ def test_orders(client):
 
 
 def test_cors_preflight(client):
-    r = client.options("/api/activities", HTTP_ORIGIN="http://localhost:8081", HTTP_ACCESS_CONTROL_REQUEST_METHOD="PATCH")
+    r = client.options("/api/activities", HTTP_ORIGIN="http://localhost:8081", HTTP_ACCESS_CONTROL_REQUEST_METHOD="PATCH",
+                       HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type,x-device-id")
     assert r.status_code == 200
     assert r["Access-Control-Allow-Origin"] == "*"
+    assert "x-device-id" in r["Access-Control-Allow-Headers"]
+
+
+# ---------- Each phone only sees its own tasks ----------
+def test_tasks_need_a_device_id(no_id):
+    r = no_id.get("/api/activities")
+    assert r.status_code == 400 and r.json() == {"error": "Missing device ID. Please update the app."}
+    assert post(no_id, "/api/activities", OK).status_code == 400
+    assert no_id.get("/api/phrases").status_code == 200  # phrases are the same for everyone
+
+
+def test_bad_device_id_refused():
+    from django.test import Client
+    r = Client(headers={"X-Device-Id": "a b"}).get("/api/activities")
+    assert r.status_code == 400 and "Device ID" in r.json()["error"]
+
+
+def test_phones_cannot_see_or_change_each_others_tasks(client, other_phone):
+    item = post(client, "/api/activities", OK).json()["item"]
+    assert other_phone.get("/api/activities").json()["items"] == []
+    assert patch(other_phone, f"/api/activities/{item['id']}", {"completed": True}).status_code == 404
+    assert other_phone.delete(f"/api/activities/{item['id']}").status_code == 404
+    mine = client.get("/api/activities").json()["items"]
+    assert [a["id"] for a in mine] == [item["id"]] and mine[0]["completed"] is False

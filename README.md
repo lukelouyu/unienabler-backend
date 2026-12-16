@@ -33,9 +33,11 @@ python -m venv .venv
 | `DELETE` | `/api/activities/:id` | `{ "deleted": true }` |
 | `GET` | `/api/phrases` | The 9 Talk phrase cards |
 
-Errors are always `{ "error": "a plain message" }` with 400, 404, 413 or 500. Task fields and rules are the same as before: see `apps/api/README.md` in the app repo.
+Errors are always `{ "error": "a plain message" }` with 400, 404, 413 or 500. Task fields and rules: see `API.md` in the app repo.
 
-Coming next: `X-Device-Id` (each phone sees only its own tasks), `POST /api/plan` and `POST /api/plan/adopt`.
+**Every task request sends `X-Device-Id`:** the phone's random ID, 8–64 letters, numbers or dashes. Each phone only sees and changes its own tasks; another phone's task gives 404. Without the header, task endpoints give 400. `/api/phrases` and `/api/health` don't need it.
+
+Coming next: `POST /api/plan` and `POST /api/plan/adopt`.
 
 ## Where things are
 

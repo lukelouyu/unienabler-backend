@@ -94,6 +94,8 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 32768
 
 # The phone app sends no cookies, so any origin may call the API.
 CORS_ALLOW_ALL_ORIGINS = True
+from corsheaders.defaults import default_headers  # noqa: E402
+CORS_ALLOW_HEADERS = (*default_headers, "x-device-id")
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

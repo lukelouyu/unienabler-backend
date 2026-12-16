@@ -4,6 +4,7 @@ Interactive docs (try every endpoint in the browser): http://127.0.0.1:3001/api/
 """
 import json
 import logging
+import re
 import uuid
 
 from django.core.exceptions import RequestDataTooBig
@@ -49,11 +50,28 @@ def read_json(request):
     return value
 
 
-def find_activity(activity_id):
+_DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+
+
+def device_id(request):
+    """The phone's random ID from the X-Device-Id header. Each phone only sees its own tasks."""
+    value = request.headers.get("X-Device-Id", "")
+    if not value:
+        raise HttpError(400, "Missing device ID. Please update the app.")
+    if not _DEVICE_ID.match(value):
+        raise HttpError(400, "Device ID must be 8–64 letters, numbers or dashes")
+    return value
+
+
+def my_tasks(request):
+    return Activity.objects.filter(device_id=device_id(request))
+
+
+def find_activity(request, activity_id):
     try:
-        return Activity.objects.get(id=uuid.UUID(activity_id))
+        return my_tasks(request).get(id=uuid.UUID(activity_id))
     except (ValueError, Activity.DoesNotExist):
-        raise HttpError(404, "Task not found")
+        raise HttpError(404, "Task not found")  # another phone's task is "not found" too
 
 
 # ----- Health -----
@@ -65,17 +83,19 @@ def health(request):
 # ----- Tasks -----
 @api.get("/activities", summary="All tasks, with their priorityScore")
 def list_activities(request, order: str = "chronological"):
-    items = [to_json(a) for a in Activity.objects.all()]
+    items = [to_json(a) for a in my_tasks(request)]
     return JsonResponse({"items": sort_items(items, order)})
 
 
 @api.post("/activities", summary="Add a task")
 def create_activity(request):
+    device = device_id(request)
     data = read_json(request)
     problem = validate_activity(data)
     if problem:
         return error(400, problem)
     a = Activity.objects.create(
+        device_id=device,
         name=data["name"].strip(),
         date=data["date"],
         start_time=data["startTime"],
@@ -97,7 +117,7 @@ def update_activity(request, activity_id: str):
     data = read_json(request)
     if not isinstance(data.get("completed"), bool):
         return error(400, "completed must be true or false")
-    a = find_activity(activity_id)
+    a = find_activity(request, activity_id)
     a.completed = data["completed"]
     a.save(update_fields=["completed", "updated_at"])
     return JsonResponse({"item": to_json(a)})
@@ -105,7 +125,7 @@ def update_activity(request, activity_id: str):
 
 @api.delete("/activities/{activity_id}", summary="Delete a task")
 def delete_activity(request, activity_id: str):
-    find_activity(activity_id).delete()
+    find_activity(request, activity_id).delete()
     return JsonResponse({"deleted": True})
 
 
