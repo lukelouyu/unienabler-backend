@@ -32,12 +32,18 @@ class Activity(models.Model):
     # Set by "Use this plan" (POST /api/plan/adopt). startTime/endTime stay the task's window.
     planned_start = models.TimeField(null=True, blank=True)
     planned_end = models.TimeField(null=True, blank=True)
+    # The Idempotency-Key the app sent when it made this task. A resent create with the same key
+    # gives back this task instead of making a second one (DEF-004).
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         verbose_name_plural = "activities"
         ordering = ["date", "start_time"]
+        constraints = [
+            models.UniqueConstraint(fields=["device_id", "idempotency_key"], name="one_task_per_idempotency_key"),
+        ]
 
     def __str__(self):
         return f"{self.date} {self.start_time:%H:%M} {self.name}"

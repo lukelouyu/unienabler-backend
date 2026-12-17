@@ -8,7 +8,7 @@ import re
 import uuid
 
 from django.core.exceptions import RequestDataTooBig
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from ninja import NinjaAPI
 from ninja.errors import HttpError
@@ -123,17 +123,29 @@ def list_activities(request, order: str = "chronological"):
 @api.post("/activities", summary="Add a task")
 def create_activity(request):
     device = device_id(request)
+    key = request.headers.get("Idempotency-Key") or None
+    if key is not None and not _DEVICE_ID.match(key):
+        return error(400, "Idempotency-Key must be 8–64 letters, numbers or dashes")
+    if key is not None:
+        earlier = Activity.objects.filter(device_id=device, idempotency_key=key).first()
+        if earlier:
+            return JsonResponse({"item": to_json(earlier)}, status=200)  # a resend: same task, nothing new
     data = read_json(request)
     problem = validate_activity(data)
     if problem:
         return error(400, problem)
     if Activity.objects.filter(device_id=device).count() >= MAX_TASKS_PER_PHONE:
         return error(400, f"You have {MAX_TASKS_PER_PHONE} tasks, the most allowed. Delete some old ones first.")
-    a = Activity(device_id=device, completed=False)
+    a = Activity(device_id=device, completed=False, idempotency_key=key)
     for key, column in EDITABLE.items():
         setattr(a, column, data.get(key))
     a.name = data["name"].strip()
-    a.save()
+    try:
+        with transaction.atomic():
+            a.save()
+    except IntegrityError:  # the same key arrived twice at once: the other request saved it
+        earlier = Activity.objects.get(device_id=device, idempotency_key=key)
+        return JsonResponse({"item": to_json(earlier)}, status=200)
     a.refresh_from_db()  # turn the text date and times into real ones
     return JsonResponse({"item": to_json(a)}, status=201)
 
