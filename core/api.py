@@ -574,6 +574,18 @@ def nusmods_import(request):
     return JsonResponse({"import": _import_json(batch), "sessions": made}, status=201)
 
 
+def _without_skipped(batch, saved, wanted):
+    """Leave out what the student unticked at import (it was in the link, but not saved), so checking
+    for changes shows only what changed on NUSMods, not old choices.
+    """
+    try:
+        _, before = nusmods.build_entries(batch.link, fetch=nusmods.fetch_module)
+    except nusmods.ImportProblem:
+        return wanted
+    skipped = {e["id"] for e in before} - {e["id"] for e in saved}
+    return [e for e in wanted if e["id"] not in skipped]
+
+
 @api.post("/nusmods/reimport", summary="Compare a new NUSMods link with an import; confirm=true applies the changes")
 def nusmods_reimport(request):
     device = device_id(request)
@@ -583,8 +595,11 @@ def nusmods_reimport(request):
     semester, entries = _entries_or_problem(data.get("link"))
     if semester["id"] != batch.semester:
         return error(400, f"This link is for {semester['name']}, but this import is a different semester. Import it as a new timetable.")
+    saved = _saved_entries(batch)
     wanted = _entry_ids(data, entries, required=False)
-    changes = nusmods.diff(_saved_entries(batch), wanted)
+    if data.get("entryIds") is None:
+        wanted = _without_skipped(batch, saved, wanted)
+    changes = nusmods.diff(saved, wanted)
     if data.get("confirm") is not True:
         return JsonResponse({"diff": changes, "applied": False})
     to_add = changes["added"] + [e for c in changes["changed"] for e in c["after"]]
