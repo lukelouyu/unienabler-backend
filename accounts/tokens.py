@@ -92,14 +92,15 @@ def rotate(raw, device_id=""):
             raise TokenError("unknown") from exc
         if row.revoked_at is not None:
             revoke_all(row.user)  # reuse detected: someone else may hold this token
-            raise TokenError("reused")
-        if row.expires_at <= now or not row.user.is_active:
+            reason = "reused"
+        else:
             row.revoked_at = now
             row.save(update_fields=["revoked_at"])
-            raise TokenError("expired")
-        row.revoked_at = now
-        row.save(update_fields=["revoked_at"])
-        return row.user, issue_pair(row.user, device_id or row.device_id)
+            if row.expires_at > now and row.user.is_active:
+                return row.user, issue_pair(row.user, device_id or row.device_id)
+            reason = "expired"
+    # Raising inside atomic() would roll back the revocation.
+    raise TokenError(reason)
 
 
 def revoke(raw, user):
