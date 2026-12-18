@@ -101,3 +101,22 @@ Sign-in endpoints live under `/api/auth` (register, login, refresh, logout, me).
 
 - Set `JWT_SIGNING_KEY` on Render (falls back to `DJANGO_SECRET_KEY`). Install the new dependency with `pip install -r requirements.txt` (adds PyJWT).
 - **One-time step for an existing database.** This switches Django to a custom user model (`accounts.User`). A database that already ran the old `admin` migrations will refuse to migrate with `InconsistentMigrationHistory`. There are no real users yet, so on that database drop the old admin/auth tables (or start a fresh Neon branch) before running `python manage.py migrate`. Back up first.
+
+## NUSMods import (v0.2.0 Track D)
+
+The app sends only the NUSMods share link (`https://nusmods.com/timetable/sem-1/share?CS2113=LEC:1,TUT:5`).
+The server fetches each module from `api.nusmods.com` (AY2026/27) and uses `core/data/academic_calendar.json`
+to turn teaching weeks into dates, leaving out holidays. Code: `core/nusmods.py`; tests use fixture files
+in `tests/fixtures/nusmods/` and never call NUSMods.
+
+| Method & path | What it does |
+|---|---|
+| `POST /api/nusmods/preview` `{link}` | Classes, exams, non-teaching dates, counts, and any clash with a set-time task. Saves nothing |
+| `POST /api/nusmods/import` `{link, entryIds}` | Saves the chosen classes (weekly series) and exams. 409 on a clash, and nothing is saved |
+| `POST /api/nusmods/reimport` `{batchId, link, entryIds?, confirm?}` | Without `confirm`: the changes (added / changed / removed / unchanged), saved nothing. With `confirm: true`: applies them |
+| `GET /api/nusmods/imports` | This phone's or account's imports with counts |
+| `DELETE /api/nusmods/entries/{batchId}` | Removes that import's rows only. Manual tasks are never touched |
+
+Re-import compares by module code + lesson type, so a tutorial-group switch is one "changed" item and an exam
+that didn't move stays the same row. A session the student changed on its own ("Only this session") is
+never overwritten: on re-import or removal it is kept as their own task.

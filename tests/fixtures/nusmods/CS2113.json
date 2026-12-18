@@ -1,0 +1,16 @@
+{
+  "moduleCode": "CS2113",
+  "title": "Software Engineering & Object-Oriented Programming",
+  "semesterData": [
+    {
+      "semester": 1,
+      "examDate": "2026-11-25T01:00:00.000Z",
+      "examDuration": 120,
+      "timetable": [
+        {"classNo": "1", "startTime": "1600", "endTime": "1800", "weeks": [1,2,3,4,5,6,7,8,9,10,11,12,13], "venue": "LT-FAKE-1", "day": "Friday", "lessonType": "Lecture", "size": 300},
+        {"classNo": "5", "startTime": "1000", "endTime": "1100", "weeks": [3,4,5,6,7,8,9,10,11,12], "venue": "COM-FAKE-5", "day": "Thursday", "lessonType": "Tutorial", "size": 20},
+        {"classNo": "7", "startTime": "1400", "endTime": "1500", "weeks": [3,4,5,6,7,8,9,10,11,12], "venue": "COM-FAKE-7", "day": "Wednesday", "lessonType": "Tutorial", "size": 20}
+      ]
+    }
+  ]
+}

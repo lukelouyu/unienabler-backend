@@ -1,0 +1,12 @@
+{
+  "moduleCode": "CS2040",
+  "title": "Data Structures and Algorithms",
+  "semesterData": [
+    {
+      "semester": 1,
+      "timetable": [
+        {"classNo": "3", "startTime": "0900", "endTime": "1100", "weeks": {"start": "2026-08-10", "end": "2026-09-06", "weekInterval": 2}, "venue": "LAB-FAKE", "day": "Tuesday", "lessonType": "Laboratory", "size": 30}
+      ]
+    }
+  ]
+}

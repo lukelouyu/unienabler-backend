@@ -18,7 +18,7 @@ from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from ninja import Router
 
-from core.models import Activity, Series
+from core.models import Activity, NusmodsImport, Series
 
 from . import ratelimits, tokens
 from .auth import AccessTokenBearer
@@ -72,6 +72,7 @@ def claim_guest_tasks(user, device_id):
     if not device_id:
         return 0
     Series.objects.filter(device_id=device_id, owner__isnull=True).update(owner=user)
+    NusmodsImport.objects.filter(device_id=device_id, owner__isnull=True).update(owner=user)
     guest = Activity.objects.filter(device_id=device_id, owner__isnull=True)
     visible = guest.filter(cancelled=False).count()  # skipped series sessions move too, but aren't counted
     guest.update(owner=user)
