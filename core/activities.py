@@ -63,6 +63,10 @@ def validate_activity(payload):
         n = payload.get(key)
         if n is not None and (not _is_int(n) or n < 1 or n > 5):
             return f"{key} must be 1–5 or null"
+    # Track C: minutes before the start to remind the student (up to a day). null = no reminder.
+    n = payload.get("reminderMinutes")
+    if n is not None and (not _is_int(n) or n < 1 or n > 1440):
+        return "reminderMinutes must be a whole number from 1 to 1440, or null"
     return None
 
 
@@ -81,7 +85,8 @@ def to_json(a):
         "completed": a.completed,
     }
     # Optional fields are left out when empty, as the Node API did.
-    for key, attr in (("durationMin", "duration_min"), ("energy", "energy"), ("sensory", "sensory")):
+    for key, attr in (("durationMin", "duration_min"), ("energy", "energy"), ("sensory", "sensory"),
+                      ("reminderMinutes", "reminder_minutes")):
         value = getattr(a, attr)
         if value is not None:
             item[key] = value

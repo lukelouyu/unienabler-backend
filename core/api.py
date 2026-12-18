@@ -117,6 +117,7 @@ EDITABLE = {
     "name": "name", "date": "date", "startTime": "start_time", "endTime": "end_time", "demand": "demand",
     "importance": "importance", "urgency": "urgency", "commitment": "commitment",
     "durationMin": "duration_min", "energy": "energy", "sensory": "sensory",
+    "reminderMinutes": "reminder_minutes",  # Track C
 }
 # Changing one of these makes an adopted plan's times out of date.
 SCHEDULE_FIELDS = {"date", "startTime", "endTime", "durationMin"}
