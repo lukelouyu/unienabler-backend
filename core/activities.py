@@ -88,6 +88,12 @@ def to_json(a):
     if a.planned_start is not None:  # only after "Use this plan"
         item["plannedStart"] = a.planned_start.strftime("%H:%M")
         item["plannedEnd"] = a.planned_end.strftime("%H:%M")
+    if getattr(a, "series_id", None) is not None:  # Track B: a session of a weekly series
+        item["seriesId"] = str(a.series_id)
+        item["occurrenceIndex"] = a.occurrence_index
+        item["seriesOverride"] = a.series_override
+    if getattr(a, "source", "manual") != "manual":
+        item["source"] = a.source
     item["priorityScore"] = priority_score(a.importance, a.urgency, a.commitment)
     return item
 

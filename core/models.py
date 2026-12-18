@@ -7,6 +7,50 @@ from django.db import models
 ONE_TO_FIVE = [MinValueValidator(1), MaxValueValidator(5)]
 
 
+class Source(models.TextChoices):
+    """Where a task or series came from (Track B/D). Imported rows can be removed as a group."""
+
+    MANUAL = "manual"
+    NUSMODS = "nusmods"
+
+
+class Series(models.Model):
+    """A weekly repeating class (Track B). Each session is a normal Activity row linked to it.
+
+    Guest scope works like tasks: owner is null and device_id is the phone that made it.
+    """
+
+    class Recurrence(models.TextChoices):
+        WEEKLY = "WEEKLY"
+
+    device_id = models.CharField(max_length=64, db_index=True, default="")
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE, related_name="series"
+    )
+    name = models.CharField(max_length=120)
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    recurrence = models.CharField(max_length=10, choices=Recurrence.choices, default=Recurrence.WEEKLY)
+    first_date = models.DateField()
+    last_date = models.DateField()
+    # Copied onto every session when it is made.
+    demand = models.CharField(max_length=6, default="MEDIUM")
+    importance = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)
+    urgency = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)
+    commitment = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)
+    source = models.CharField(max_length=10, choices=Source.choices, default=Source.MANUAL)
+    # import_batch (Track D) is added with the NusmodsImport model.
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name_plural = "series"
+        ordering = ["first_date", "start_time"]
+
+    def __str__(self):
+        return f"{self.name} (weekly from {self.first_date})"
+
+
 class Activity(models.Model):
     """A task. The API calls tasks "activities"."""
 
@@ -34,6 +78,13 @@ class Activity(models.Model):
     energy = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)   # "Effort" on screen
     sensory = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)  # "Busy-ness" on screen
     completed = models.BooleanField(default=False)
+    # Track B: a session of a weekly series. Sessions are normal tasks, so list/plan keep working.
+    series = models.ForeignKey(Series, null=True, blank=True, on_delete=models.CASCADE, related_name="sessions")
+    occurrence_index = models.PositiveSmallIntegerField(null=True, blank=True)  # 0 = the first session
+    cancelled = models.BooleanField(default=False)  # one session skipped: hidden, kept for the series
+    # This session was edited on its own ("Only this session"), so series-wide edits leave it alone.
+    series_override = models.BooleanField(default=False)
+    source = models.CharField(max_length=10, choices=Source.choices, default=Source.MANUAL)
     # Set by "Use this plan" (POST /api/plan/adopt). startTime/endTime stay the task's window.
     planned_start = models.TimeField(null=True, blank=True)
     planned_end = models.TimeField(null=True, blank=True)
