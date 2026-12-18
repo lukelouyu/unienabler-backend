@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import uuid
+from datetime import date as Date
 
 from django.core.exceptions import RequestDataTooBig
 from django.db import IntegrityError, transaction
@@ -16,9 +17,9 @@ from ninja.errors import AuthenticationError, HttpError
 from accounts.api import router as auth_router
 from accounts.auth import optional_user
 
-from . import plans
+from . import nusmods, plans, series as series_rules
 from .activities import sort_items, to_json, validate_activity
-from .models import Activity, Phrase
+from .models import Activity, NusmodsImport, Phrase, Series, Source
 from .planner import minute
 
 log = logging.getLogger(__name__)
@@ -81,8 +82,18 @@ def my_tasks(request):
     """
     user = optional_user(request)
     if user is not None:
-        return Activity.objects.filter(owner=user)
-    return Activity.objects.filter(device_id=device_id(request), owner__isnull=True)
+        tasks = Activity.objects.filter(owner=user)
+    else:
+        tasks = Activity.objects.filter(device_id=device_id(request), owner__isnull=True)
+    return tasks.filter(cancelled=False)  # a skipped series session is hidden everywhere
+
+
+def my_series(request):
+    """The series this caller may see, scoped like my_tasks."""
+    user = optional_user(request)
+    if user is not None:
+        return Series.objects.filter(owner=user)
+    return Series.objects.filter(device_id=device_id(request), owner__isnull=True)
 
 
 def find_activity(request, activity_id):
@@ -187,6 +198,8 @@ def update_activity(request, activity_id: str):
             setattr(a, EDITABLE[key], value.strip() if key == "name" else value)
         if SCHEDULE_FIELDS & edits.keys():
             a.planned_start = a.planned_end = None  # make a new plan for the new times
+        if a.series_id is not None:
+            a.series_override = True  # edited on its own: series-wide edits leave it alone
     if "completed" in data:
         a.completed = data["completed"]
     a.save()
@@ -242,6 +255,369 @@ def adopt_plan(request):
             a.save(update_fields=["planned_start", "planned_end", "updated_at"])
     day_tasks = my_tasks(request).filter(date=day)
     return JsonResponse({"items": sort_items([to_json(a) for a in day_tasks])})
+
+
+# ----- Weekly series (Track B) -----
+def find_series(request, series_id):
+    try:
+        return my_series(request).get(id=int(series_id))
+    except (ValueError, Series.DoesNotExist):
+        raise HttpError(404, "Series not found")
+
+
+def _scope_and_anchor(request, s):
+    """Reads ?scope=one|future|all and ?session=<id> (needed for one and future)."""
+    scope = request.GET.get("scope", "all")
+    if scope not in series_rules.SCOPES:
+        raise HttpError(400, "scope must be one, future or all")
+    if scope == "all":
+        return scope, None
+    session_id = request.GET.get("session")
+    if not session_id:
+        raise HttpError(400, "Choose which session: add ?session=<task id>")
+    try:
+        anchor = s.sessions.get(id=uuid.UUID(session_id))
+    except (ValueError, Activity.DoesNotExist):
+        raise HttpError(404, "Session not found in this series")
+    return scope, anchor
+
+
+def _clash_error(clash):
+    when = f"{clash.date.isoformat()} {clash.start_time:%H:%M}–{clash.end_time:%H:%M}"
+    return JsonResponse(
+        {
+            "error": f"This clashes with \"{clash.name}\" on {when}. Change the time or skip that date.",
+            "conflict": {"id": str(clash.id), "name": clash.name, "date": clash.date.isoformat(),
+                         "startTime": f"{clash.start_time:%H:%M}", "endTime": f"{clash.end_time:%H:%M}"},
+        },
+        status=409,
+    )
+
+
+def _sessions(s):
+    return s.sessions.filter(cancelled=False).order_by("occurrence_index")
+
+
+@api.post("/series", summary="Add a weekly series of set-time sessions. Skipped dates are left out")
+def create_series(request):
+    device = device_id(request)
+    user = optional_user(request)
+    data = read_json(request)
+    data.setdefault("demand", "MEDIUM")
+    problem = series_rules.validate_shared(data)
+    if problem:
+        return error(400, problem)
+    first, last, dates, skipped, problem = series_rules.session_dates(data)
+    if problem:
+        return error(400, problem)
+    tasks = my_tasks(request)
+    if tasks.count() + len(dates) > MAX_TASKS_PER_PHONE:
+        return error(400, f"You can have at most {MAX_TASKS_PER_PHONE} tasks. Delete some old ones first.")
+    clash = series_rules.find_clash(tasks, dates, data["startTime"], data["endTime"])
+    if clash:
+        return _clash_error(clash)
+    with transaction.atomic():
+        s = Series(device_id=device, owner=user, first_date=first, last_date=last)
+        for key, column in series_rules.SHARED.items():
+            setattr(s, column, data.get(key))
+        s.name = data["name"].strip()
+        s.save()
+        Activity.objects.bulk_create([
+            Activity(
+                device_id=device, owner=user, series=s, occurrence_index=i, name=s.name, date=d,
+                start_time=data["startTime"], end_time=data["endTime"], demand=s.demand,
+                importance=s.importance, urgency=s.urgency, commitment=s.commitment,
+            )
+            for i, d in enumerate(dates)
+        ])
+    s.refresh_from_db()
+    body = series_rules.series_json(s, _sessions(s))
+    body["skippedDates"] = [d.isoformat() for d in skipped]
+    return JsonResponse({"series": body}, status=201)
+
+
+@api.get("/series/{series_id}", summary="One series and its sessions")
+def get_series(request, series_id: str):
+    s = find_series(request, series_id)
+    return JsonResponse({"series": series_rules.series_json(s, _sessions(s))})
+
+
+@api.patch("/series/{series_id}", summary="Change a series: ?scope=one|future|all, and ?session= for one/future")
+def update_series(request, series_id: str):
+    data = read_json(request)
+    unknown = [k for k in data if k not in series_rules.SHARED]
+    if unknown:
+        return error(400, f"Unknown field: {unknown[0]}")
+    if not data:
+        return error(400, "Nothing to change")
+    s = find_series(request, series_id)
+    scope, anchor = _scope_and_anchor(request, s)
+    current = {"startTime": f"{s.start_time:%H:%M}", "endTime": f"{s.end_time:%H:%M}"}
+    if anchor is not None:
+        current = {"startTime": f"{anchor.start_time:%H:%M}", "endTime": f"{anchor.end_time:%H:%M}"}
+    merged = {**current, **data}
+    problem = series_rules.validate_shared(merged, partial=True)
+    if problem:
+        return error(400, problem)
+
+    if scope == "one":
+        targets = [anchor]
+    else:
+        rows = s.sessions.filter(cancelled=False, series_override=False)
+        if scope == "future":
+            rows = rows.filter(occurrence_index__gte=anchor.occurrence_index)
+        targets = list(rows)
+    times_change = "startTime" in data or "endTime" in data
+    if times_change and targets:
+        clash = series_rules.find_clash(
+            my_tasks(request).exclude(id__in=[t.id for t in targets]),
+            [t.date for t in targets], merged["startTime"], merged["endTime"],
+        )
+        if clash:
+            return _clash_error(clash)
+    with transaction.atomic():
+        for t in targets:
+            for key, value in data.items():
+                setattr(t, series_rules.SHARED[key], value.strip() if key == "name" else value)
+            if times_change:
+                t.planned_start = t.planned_end = None
+            if scope == "one":
+                t.series_override = True
+            t.save()
+        if scope == "all":
+            for key, value in data.items():
+                setattr(s, series_rules.SHARED[key], value.strip() if key == "name" else value)
+            s.save()
+    s.refresh_from_db()
+    return JsonResponse({"series": series_rules.series_json(s, _sessions(s)), "changed": len(targets)})
+
+
+@api.delete("/series/{series_id}", summary="Delete a series: ?scope=one|future|all, and ?session= for one/future")
+def delete_series(request, series_id: str):
+    s = find_series(request, series_id)
+    scope, anchor = _scope_and_anchor(request, s)
+    with transaction.atomic():
+        if scope == "one":
+            anchor.cancelled = True  # kept so the series still knows this date was skipped
+            anchor.save(update_fields=["cancelled", "updated_at"])
+            return JsonResponse({"deleted": True, "sessions": 1})
+        if scope == "future":
+            removed, _ = s.sessions.filter(occurrence_index__gte=anchor.occurrence_index).delete()
+            left = s.sessions.filter(cancelled=False).order_by("-occurrence_index").first()
+            if left is None:
+                s.delete()
+            else:
+                s.last_date = left.date
+                s.save(update_fields=["last_date", "updated_at"])
+            return JsonResponse({"deleted": True, "sessions": removed})
+        removed = s.sessions.filter(cancelled=False).count()
+        s.delete()  # its sessions go with it
+    return JsonResponse({"deleted": True, "sessions": removed})
+
+
+# ----- NUSMods import (Track D) -----
+def my_imports(request):
+    user = optional_user(request)
+    if user is not None:
+        return NusmodsImport.objects.filter(owner=user)
+    return NusmodsImport.objects.filter(device_id=device_id(request), owner__isnull=True)
+
+
+def find_import(request, batch_id):
+    try:
+        return my_imports(request).get(id=int(batch_id))
+    except (TypeError, ValueError, NusmodsImport.DoesNotExist):
+        raise HttpError(404, "Import not found")
+
+
+def _entries_or_problem(link):
+    """(semester, entries), or raises HttpError with the plain message."""
+    try:
+        return nusmods.build_entries(link, fetch=nusmods.fetch_module)
+    except nusmods.ImportProblem as p:
+        raise HttpError(p.status, str(p))
+
+
+def _saved_entries(batch):
+    """The entries an import saved, rebuilt from its rows, with how many sessions the student edited."""
+    entries = []
+    for s in batch.series.all():
+        parts = s.nusmods_key.split("|")
+        if len(parts) != 5:
+            continue
+        rows = list(s.sessions.filter(cancelled=False).order_by("date"))
+        entries.append({
+            "id": s.nusmods_key, "kind": "class", "moduleCode": parts[0], "lessonType": parts[1],
+            "classNo": parts[2], "day": parts[3], "startTime": f"{s.start_time:%H:%M}",
+            "endTime": f"{s.end_time:%H:%M}", "venue": "", "dates": [a.date.isoformat() for a in rows],
+            "editedSessions": sum(1 for a in rows if a.series_override),
+        })
+    for a in batch.activities.filter(series__isnull=True, cancelled=False):
+        code = a.nusmods_key.split("|")[0]
+        entries.append({
+            "id": a.nusmods_key, "kind": "exam", "moduleCode": code, "lessonType": "Exam", "classNo": "",
+            "day": nusmods.DAYS[a.date.weekday()], "startTime": f"{a.start_time:%H:%M}",
+            "endTime": f"{a.end_time:%H:%M}", "venue": "", "dates": [a.date.isoformat()], "editedSessions": 0,
+        })
+    return entries
+
+
+def _import_json(batch):
+    semester = next((s for s in nusmods.CALENDAR["semesters"] if s["id"] == batch.semester), None)
+    saved = _saved_entries(batch)
+    return {
+        "id": str(batch.id), "link": batch.link, "semester": batch.semester,
+        "semesterName": semester["name"] if semester else batch.semester, "status": batch.status,
+        "createdAt": batch.created_at.isoformat(), "updatedAt": batch.updated_at.isoformat(),
+        "counts": nusmods.counts(saved),
+    }
+
+
+def _first_clash(tasks, entries):
+    """The first set-time task an entry would overlap, as (entry, task), or (None, None)."""
+    for e in entries:
+        clash = series_rules.find_clash(tasks, [Date.fromisoformat(d) for d in e["dates"]], e["startTime"], e["endTime"])
+        if clash:
+            return e, clash
+    return None, None
+
+
+def _save_entry(batch, device, user, entry):
+    name = nusmods.entry_name(entry)
+    dates = [Date.fromisoformat(d) for d in entry["dates"]]
+    common = dict(device_id=device, owner=user, source=Source.NUSMODS, import_batch=batch, nusmods_key=entry["id"])
+    if entry["kind"] == "exam":
+        Activity.objects.create(
+            name=name, date=dates[0], start_time=entry["startTime"], end_time=entry["endTime"], demand="HIGH", **common
+        )
+        return 1
+    s = Series.objects.create(
+        name=name, start_time=entry["startTime"], end_time=entry["endTime"], first_date=dates[0],
+        last_date=dates[-1], demand="MEDIUM", **common,
+    )
+    Activity.objects.bulk_create([
+        Activity(series=s, occurrence_index=i, name=name, date=d, start_time=entry["startTime"],
+                 end_time=entry["endTime"], demand="MEDIUM", **common)
+        for i, d in enumerate(dates)
+    ])
+    return len(dates)
+
+
+def _keep_edited_then_remove(batch, keys):
+    """Removes the import's rows for these keys. Sessions the student changed themself are kept
+    as their own tasks (no longer imported), so a re-import or removal never loses their edits.
+    Gives (removed, kept)."""
+    kept = batch.activities.filter(nusmods_key__in=keys, series_override=True, cancelled=False).update(
+        series=None, occurrence_index=None, series_override=False, source=Source.MANUAL,
+        import_batch=None, nusmods_key="",
+    )
+    removed = batch.activities.filter(nusmods_key__in=keys, cancelled=False).count()
+    batch.activities.filter(nusmods_key__in=keys).delete()
+    batch.series.filter(nusmods_key__in=keys).delete()
+    return removed, kept
+
+
+def _entry_ids(data, entries, required):
+    ids = data.get("entryIds")
+    if ids is None and not required:
+        return entries
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        raise HttpError(400, "Choose at least one class or exam to import")
+    known = {e["id"]: e for e in entries}
+    missing = [i for i in ids if i not in known]
+    if missing:
+        raise HttpError(400, f"{missing[0]} isn't in this timetable. Check the link again.")
+    return [e for e in entries if e["id"] in set(ids)]
+
+
+def _semester_json(semester):
+    return {"id": semester["id"], "name": semester["name"], "year": nusmods.CALENDAR["year"]}
+
+
+@api.post("/nusmods/preview", summary="Read a NUSMods share link: classes, exams, non-teaching dates, clashes. Nothing saved")
+def nusmods_preview(request):
+    device_id(request)
+    data = read_json(request)
+    semester, entries = _entries_or_problem(data.get("link"))
+    tasks = my_tasks(request)
+    for e in entries:
+        clash = series_rules.find_clash(tasks, [Date.fromisoformat(d) for d in e["dates"]], e["startTime"], e["endTime"])
+        e["conflict"] = None if clash is None else {
+            "id": str(clash.id), "name": clash.name, "date": clash.date.isoformat(),
+            "startTime": f"{clash.start_time:%H:%M}", "endTime": f"{clash.end_time:%H:%M}",
+        }
+    return JsonResponse({
+        "link": data["link"].strip(), "semester": _semester_json(semester), "entries": entries,
+        "nonTeachingDates": nusmods.non_teaching(semester), "counts": nusmods.counts(entries),
+    })
+
+
+@api.post("/nusmods/import", summary="Save the chosen classes (weekly series) and exams from a NUSMods link")
+def nusmods_import(request):
+    device = device_id(request)
+    user = optional_user(request)
+    data = read_json(request)
+    semester, entries = _entries_or_problem(data.get("link"))
+    chosen = _entry_ids(data, entries, required=True)
+    tasks = my_tasks(request)
+    if tasks.count() + nusmods.counts(chosen)["sessions"] > MAX_TASKS_PER_PHONE:
+        return error(400, f"You can have at most {MAX_TASKS_PER_PHONE} tasks. Delete some old ones first.")
+    _, clash = _first_clash(tasks, chosen)
+    if clash:
+        return _clash_error(clash)
+    with transaction.atomic():
+        batch = NusmodsImport.objects.create(
+            device_id=device, owner=user, link=data["link"].strip(), semester=semester["id"],
+            status=NusmodsImport.Status.IMPORTED,
+        )
+        made = sum(_save_entry(batch, device, user, e) for e in chosen)
+    return JsonResponse({"import": _import_json(batch), "sessions": made}, status=201)
+
+
+@api.post("/nusmods/reimport", summary="Compare a new NUSMods link with an import; confirm=true applies the changes")
+def nusmods_reimport(request):
+    device = device_id(request)
+    user = optional_user(request)
+    data = read_json(request)
+    batch = find_import(request, data.get("batchId"))
+    semester, entries = _entries_or_problem(data.get("link"))
+    if semester["id"] != batch.semester:
+        return error(400, f"This link is for {semester['name']}, but this import is a different semester. Import it as a new timetable.")
+    wanted = _entry_ids(data, entries, required=False)
+    changes = nusmods.diff(_saved_entries(batch), wanted)
+    if data.get("confirm") is not True:
+        return JsonResponse({"diff": changes, "applied": False})
+    to_add = changes["added"] + [e for c in changes["changed"] for e in c["after"]]
+    to_drop = [e["id"] for e in changes["removed"]] + [e["id"] for c in changes["changed"] for e in c["before"]]
+    others = my_tasks(request).exclude(import_batch=batch, nusmods_key__in=to_drop)
+    _, clash = _first_clash(others, to_add)
+    if clash:
+        return _clash_error(clash)
+    with transaction.atomic():
+        removed, kept = _keep_edited_then_remove(batch, to_drop)
+        made = sum(_save_entry(batch, device, user, e) for e in to_add)
+        batch.link = data["link"].strip()
+        batch.status = NusmodsImport.Status.REIMPORTED
+        batch.save()
+    return JsonResponse({
+        "diff": changes, "applied": True, "import": _import_json(batch),
+        "sessionsAdded": made, "sessionsRemoved": removed, "sessionsKept": kept,
+    })
+
+
+@api.get("/nusmods/imports", summary="This phone's (or account's) NUSMods imports")
+def nusmods_imports(request):
+    return JsonResponse({"items": [_import_json(b) for b in my_imports(request)]})
+
+
+@api.delete("/nusmods/entries/{batch_id}", summary="Remove an import's classes and exams. Manual tasks are never touched")
+def nusmods_remove(request, batch_id: str):
+    batch = find_import(request, batch_id)
+    keys = set(batch.series.values_list("nusmods_key", flat=True)) | set(batch.activities.values_list("nusmods_key", flat=True))
+    with transaction.atomic():
+        removed, kept = _keep_edited_then_remove(batch, keys)
+        batch.delete()
+    return JsonResponse({"deleted": True, "sessions": removed, "kept": kept})
 
 
 # ----- Accounts -----
