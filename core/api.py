@@ -11,7 +11,10 @@ from django.core.exceptions import RequestDataTooBig
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from ninja import NinjaAPI
-from ninja.errors import HttpError
+from ninja.errors import AuthenticationError, HttpError
+
+from accounts.api import router as auth_router
+from accounts.auth import optional_user
 
 from . import plans
 from .activities import sort_items, to_json, validate_activity
@@ -31,6 +34,11 @@ def error(status, message):
 @api.exception_handler(HttpError)
 def on_http_error(request, exc):
     return error(exc.status_code, str(exc))
+
+
+@api.exception_handler(AuthenticationError)
+def on_auth_error(request, exc):
+    return error(401, "Please sign in again.")
 
 
 @api.exception_handler(Exception)
@@ -67,14 +75,21 @@ def device_id(request):
 
 
 def my_tasks(request):
-    return Activity.objects.filter(device_id=device_id(request))
+    """The tasks this caller may see.
+
+    Signed in: the account's tasks, from any phone. Guest: this phone's tasks that no account owns.
+    """
+    user = optional_user(request)
+    if user is not None:
+        return Activity.objects.filter(owner=user)
+    return Activity.objects.filter(device_id=device_id(request), owner__isnull=True)
 
 
 def find_activity(request, activity_id):
     try:
         return my_tasks(request).get(id=uuid.UUID(activity_id))
     except (ValueError, Activity.DoesNotExist):
-        raise HttpError(404, "Task not found")  # another phone's task is "not found" too
+        raise HttpError(404, "Task not found")  # another phone's or account's task is "not found" too
 
 
 # ----- Health -----
@@ -123,6 +138,7 @@ def list_activities(request, order: str = "chronological"):
 @api.post("/activities", summary="Add a task")
 def create_activity(request):
     device = device_id(request)
+    user = optional_user(request)
     key = request.headers.get("Idempotency-Key") or None
     if key is not None and not _DEVICE_ID.match(key):
         return error(400, "Idempotency-Key must be 8–64 letters, numbers or dashes")
@@ -134,9 +150,9 @@ def create_activity(request):
     problem = validate_activity(data)
     if problem:
         return error(400, problem)
-    if Activity.objects.filter(device_id=device).count() >= MAX_TASKS_PER_PHONE:
+    if my_tasks(request).count() >= MAX_TASKS_PER_PHONE:
         return error(400, f"You have {MAX_TASKS_PER_PHONE} tasks, the most allowed. Delete some old ones first.")
-    a = Activity(device_id=device, completed=False, idempotency_key=key)
+    a = Activity(device_id=device, owner=user, completed=False, idempotency_key=key)
     for key, column in EDITABLE.items():
         setattr(a, column, data.get(key))
     a.name = data["name"].strip()
@@ -226,6 +242,10 @@ def adopt_plan(request):
             a.save(update_fields=["planned_start", "planned_end", "updated_at"])
     day_tasks = my_tasks(request).filter(date=day)
     return JsonResponse({"items": sort_items([to_json(a) for a in day_tasks])})
+
+
+# ----- Accounts -----
+api.add_router("/auth", auth_router)
 
 
 # ----- Talk -----

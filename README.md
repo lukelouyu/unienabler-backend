@@ -94,3 +94,10 @@ pg_restore --clean --if-exists --no-owner -d "<database link>" unienabler.dump
 - **Rate limit:** 120 API requests a minute per IP address, of which 30 can be changes (add, edit, delete, plan). Over that gives `429`. Change them with the `RATE_LIMIT_PER_MINUTE` and `RATE_LIMIT_WRITES_PER_MINUTE` settings on Render (`0` switches one off). Each server worker counts on its own, so this stops runaway loops, not determined attackers.
 - **Tasks:** at most 500 per phone.
 - **Errors:** every unexpected error is logged with its full details in Render's **Logs**. The app only sees `{ "error": "Unexpected server error" }`.
+
+## Accounts (v0.2.0 Track A)
+
+Sign-in endpoints live under `/api/auth` (register, login, refresh, logout, me). Accounts sign in with **email**; `createsuperuser` now asks for an email instead of a username.
+
+- Set `JWT_SIGNING_KEY` on Render (falls back to `DJANGO_SECRET_KEY`). Install the new dependency with `pip install -r requirements.txt` (adds PyJWT).
+- **One-time step for an existing database.** This switches Django to a custom user model (`accounts.User`). A database that already ran the old `admin` migrations will refuse to migrate with `InconsistentMigrationHistory`. There are no real users yet, so on that database drop the old admin/auth tables (or start a fresh Neon branch) before running `python manage.py migrate`. Back up first.

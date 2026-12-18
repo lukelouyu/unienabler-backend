@@ -34,8 +34,12 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "corsheaders",
+    "accounts",
     "core",
 ]
+
+# Accounts sign in with email (accounts.User). Set before the first accounts migration.
+AUTH_USER_MODEL = "accounts.User"
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
@@ -97,10 +101,20 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 32768
 RATE_LIMIT_PER_MINUTE = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "120"))
 RATE_LIMIT_WRITES_PER_MINUTE = int(os.environ.get("RATE_LIMIT_WRITES_PER_MINUTE", "30"))
 
+# Sign-in limits per IP, per minute (accounts.ratelimits). 0 switches a limit off.
+AUTH_RATE_LIMITS = {
+    "login": int(os.environ.get("AUTH_RATE_LIMIT_LOGIN", "10")),
+    "refresh": int(os.environ.get("AUTH_RATE_LIMIT_REFRESH", "10")),
+    "register": int(os.environ.get("AUTH_RATE_LIMIT_REGISTER", "5")),
+}
+
+# Signs access tokens. Falls back to DJANGO_SECRET_KEY; set JWT_SIGNING_KEY online to keep them apart.
+JWT_SIGNING_KEY = os.environ.get("JWT_SIGNING_KEY") or SECRET_KEY
+
 # The phone app sends no cookies, so any origin may call the API.
 CORS_ALLOW_ALL_ORIGINS = True
 from corsheaders.defaults import default_headers  # noqa: E402
-CORS_ALLOW_HEADERS = (*default_headers, "x-device-id")
+CORS_ALLOW_HEADERS = (*default_headers, "x-device-id", "idempotency-key")
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
