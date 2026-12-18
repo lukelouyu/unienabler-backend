@@ -241,3 +241,15 @@ def test_account_import_seen_on_another_phone(client):
     _import(bearer(PHONE_A, pair["accessToken"]))
     other = bearer("test-phone-cccc-3333", pair["accessToken"])
     assert len(other.get("/api/nusmods/imports").json()["items"]) == 1
+
+
+def test_reimport_leaves_out_what_was_skipped_at_import(client):
+    """A class the student left unticked at import (e.g. a clash) is not "added" when checking for changes."""
+    batch = _import(client, ids=[LECTURE, EXAM])  # tutorial 5 skipped
+    body = _post(client, "/api/nusmods/reimport", {"batchId": batch["id"], "link": LINK}).json()
+    assert body["diff"]["added"] == [] and body["diff"]["changed"] == [] and body["diff"]["removed"] == []
+    # a real change on NUSMods (tutorial 5 -> 7) still shows: the new class is new, the skipped one stays out
+    body = _post(client, "/api/nusmods/reimport", {"batchId": batch["id"], "link": SWITCHED}).json()
+    assert [e["classNo"] for e in body["diff"]["added"]] == ["7"]
+    r = _post(client, "/api/nusmods/reimport", {"batchId": batch["id"], "link": LINK, "confirm": True})
+    assert r.status_code == 200 and not Series.objects.filter(nusmods_key=TUT5).exists()
