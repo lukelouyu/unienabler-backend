@@ -16,9 +16,9 @@ from ninja.errors import AuthenticationError, HttpError
 from accounts.api import router as auth_router
 from accounts.auth import optional_user
 
-from . import plans
+from . import plans, series as series_rules
 from .activities import sort_items, to_json, validate_activity
-from .models import Activity, Phrase
+from .models import Activity, Phrase, Series
 from .planner import minute
 
 log = logging.getLogger(__name__)
@@ -81,8 +81,18 @@ def my_tasks(request):
     """
     user = optional_user(request)
     if user is not None:
-        return Activity.objects.filter(owner=user)
-    return Activity.objects.filter(device_id=device_id(request), owner__isnull=True)
+        tasks = Activity.objects.filter(owner=user)
+    else:
+        tasks = Activity.objects.filter(device_id=device_id(request), owner__isnull=True)
+    return tasks.filter(cancelled=False)  # a skipped series session is hidden everywhere
+
+
+def my_series(request):
+    """The series this caller may see, scoped like my_tasks."""
+    user = optional_user(request)
+    if user is not None:
+        return Series.objects.filter(owner=user)
+    return Series.objects.filter(device_id=device_id(request), owner__isnull=True)
 
 
 def find_activity(request, activity_id):
@@ -187,6 +197,8 @@ def update_activity(request, activity_id: str):
             setattr(a, EDITABLE[key], value.strip() if key == "name" else value)
         if SCHEDULE_FIELDS & edits.keys():
             a.planned_start = a.planned_end = None  # make a new plan for the new times
+        if a.series_id is not None:
+            a.series_override = True  # edited on its own: series-wide edits leave it alone
     if "completed" in data:
         a.completed = data["completed"]
     a.save()
@@ -242,6 +254,164 @@ def adopt_plan(request):
             a.save(update_fields=["planned_start", "planned_end", "updated_at"])
     day_tasks = my_tasks(request).filter(date=day)
     return JsonResponse({"items": sort_items([to_json(a) for a in day_tasks])})
+
+
+# ----- Weekly series (Track B) -----
+def find_series(request, series_id):
+    try:
+        return my_series(request).get(id=int(series_id))
+    except (ValueError, Series.DoesNotExist):
+        raise HttpError(404, "Series not found")
+
+
+def _scope_and_anchor(request, s):
+    """Reads ?scope=one|future|all and ?session=<id> (needed for one and future)."""
+    scope = request.GET.get("scope", "all")
+    if scope not in series_rules.SCOPES:
+        raise HttpError(400, "scope must be one, future or all")
+    if scope == "all":
+        return scope, None
+    session_id = request.GET.get("session")
+    if not session_id:
+        raise HttpError(400, "Choose which session: add ?session=<task id>")
+    try:
+        anchor = s.sessions.get(id=uuid.UUID(session_id))
+    except (ValueError, Activity.DoesNotExist):
+        raise HttpError(404, "Session not found in this series")
+    return scope, anchor
+
+
+def _clash_error(clash):
+    when = f"{clash.date.isoformat()} {clash.start_time:%H:%M}–{clash.end_time:%H:%M}"
+    return JsonResponse(
+        {
+            "error": f"This clashes with \"{clash.name}\" on {when}. Change the time or skip that date.",
+            "conflict": {"id": str(clash.id), "name": clash.name, "date": clash.date.isoformat(),
+                         "startTime": f"{clash.start_time:%H:%M}", "endTime": f"{clash.end_time:%H:%M}"},
+        },
+        status=409,
+    )
+
+
+def _sessions(s):
+    return s.sessions.filter(cancelled=False).order_by("occurrence_index")
+
+
+@api.post("/series", summary="Add a weekly series of set-time sessions. Skipped dates are left out")
+def create_series(request):
+    device = device_id(request)
+    user = optional_user(request)
+    data = read_json(request)
+    data.setdefault("demand", "MEDIUM")
+    problem = series_rules.validate_shared(data)
+    if problem:
+        return error(400, problem)
+    first, last, dates, skipped, problem = series_rules.session_dates(data)
+    if problem:
+        return error(400, problem)
+    tasks = my_tasks(request)
+    if tasks.count() + len(dates) > MAX_TASKS_PER_PHONE:
+        return error(400, f"You can have at most {MAX_TASKS_PER_PHONE} tasks. Delete some old ones first.")
+    clash = series_rules.find_clash(tasks, dates, data["startTime"], data["endTime"])
+    if clash:
+        return _clash_error(clash)
+    with transaction.atomic():
+        s = Series(device_id=device, owner=user, first_date=first, last_date=last)
+        for key, column in series_rules.SHARED.items():
+            setattr(s, column, data.get(key))
+        s.name = data["name"].strip()
+        s.save()
+        Activity.objects.bulk_create([
+            Activity(
+                device_id=device, owner=user, series=s, occurrence_index=i, name=s.name, date=d,
+                start_time=data["startTime"], end_time=data["endTime"], demand=s.demand,
+                importance=s.importance, urgency=s.urgency, commitment=s.commitment,
+            )
+            for i, d in enumerate(dates)
+        ])
+    s.refresh_from_db()
+    body = series_rules.series_json(s, _sessions(s))
+    body["skippedDates"] = [d.isoformat() for d in skipped]
+    return JsonResponse({"series": body}, status=201)
+
+
+@api.get("/series/{series_id}", summary="One series and its sessions")
+def get_series(request, series_id: str):
+    s = find_series(request, series_id)
+    return JsonResponse({"series": series_rules.series_json(s, _sessions(s))})
+
+
+@api.patch("/series/{series_id}", summary="Change a series: ?scope=one|future|all, and ?session= for one/future")
+def update_series(request, series_id: str):
+    data = read_json(request)
+    unknown = [k for k in data if k not in series_rules.SHARED]
+    if unknown:
+        return error(400, f"Unknown field: {unknown[0]}")
+    if not data:
+        return error(400, "Nothing to change")
+    s = find_series(request, series_id)
+    scope, anchor = _scope_and_anchor(request, s)
+    current = {"startTime": f"{s.start_time:%H:%M}", "endTime": f"{s.end_time:%H:%M}"}
+    if anchor is not None:
+        current = {"startTime": f"{anchor.start_time:%H:%M}", "endTime": f"{anchor.end_time:%H:%M}"}
+    merged = {**current, **data}
+    problem = series_rules.validate_shared(merged, partial=True)
+    if problem:
+        return error(400, problem)
+
+    if scope == "one":
+        targets = [anchor]
+    else:
+        rows = s.sessions.filter(cancelled=False, series_override=False)
+        if scope == "future":
+            rows = rows.filter(occurrence_index__gte=anchor.occurrence_index)
+        targets = list(rows)
+    times_change = "startTime" in data or "endTime" in data
+    if times_change and targets:
+        clash = series_rules.find_clash(
+            my_tasks(request).exclude(id__in=[t.id for t in targets]),
+            [t.date for t in targets], merged["startTime"], merged["endTime"],
+        )
+        if clash:
+            return _clash_error(clash)
+    with transaction.atomic():
+        for t in targets:
+            for key, value in data.items():
+                setattr(t, series_rules.SHARED[key], value.strip() if key == "name" else value)
+            if times_change:
+                t.planned_start = t.planned_end = None
+            if scope == "one":
+                t.series_override = True
+            t.save()
+        if scope == "all":
+            for key, value in data.items():
+                setattr(s, series_rules.SHARED[key], value.strip() if key == "name" else value)
+            s.save()
+    s.refresh_from_db()
+    return JsonResponse({"series": series_rules.series_json(s, _sessions(s)), "changed": len(targets)})
+
+
+@api.delete("/series/{series_id}", summary="Delete a series: ?scope=one|future|all, and ?session= for one/future")
+def delete_series(request, series_id: str):
+    s = find_series(request, series_id)
+    scope, anchor = _scope_and_anchor(request, s)
+    with transaction.atomic():
+        if scope == "one":
+            anchor.cancelled = True  # kept so the series still knows this date was skipped
+            anchor.save(update_fields=["cancelled", "updated_at"])
+            return JsonResponse({"deleted": True, "sessions": 1})
+        if scope == "future":
+            removed, _ = s.sessions.filter(occurrence_index__gte=anchor.occurrence_index).delete()
+            left = s.sessions.filter(cancelled=False).order_by("-occurrence_index").first()
+            if left is None:
+                s.delete()
+            else:
+                s.last_date = left.date
+                s.save(update_fields=["last_date", "updated_at"])
+            return JsonResponse({"deleted": True, "sessions": removed})
+        removed = s.sessions.filter(cancelled=False).count()
+        s.delete()  # its sessions go with it
+    return JsonResponse({"deleted": True, "sessions": removed})
 
 
 # ----- Accounts -----
