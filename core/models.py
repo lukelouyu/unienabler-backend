@@ -110,6 +110,9 @@ class Activity(models.Model):
     energy = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)   # "Effort" on screen
     sensory = models.PositiveSmallIntegerField(null=True, blank=True, validators=ONE_TO_FIVE)  # "Busy-ness" on screen
     completed = models.BooleanField(default=False)
+    # Track C: remind the student this many minutes before the start (null = off). The phone
+    # schedules the notification itself; the schedule is never stored here.
+    reminder_minutes = models.PositiveSmallIntegerField(null=True, blank=True)
     # Track B: a session of a weekly series. Sessions are normal tasks, so list/plan keep working.
     series = models.ForeignKey(Series, null=True, blank=True, on_delete=models.CASCADE, related_name="sessions")
     occurrence_index = models.PositiveSmallIntegerField(null=True, blank=True)  # 0 = the first session
