@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
@@ -17,6 +18,10 @@ class Activity(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     # The phone that made this task (the X-Device-Id header). Each phone only sees its own tasks.
     device_id = models.CharField(max_length=64, db_index=True, default="")
+    # The account that owns this task (Track A). Null = a guest task, seen only by device_id's phone.
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE, related_name="activities"
+    )
     name = models.CharField(max_length=120)
     date = models.DateField()
     start_time = models.TimeField()
